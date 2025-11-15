@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, orientation=landscape" />
+  <title>VelKian Game</title>
+  <style>
+    body { margin:0; background:#111; color:#fff; font-family:sans-serif; }
+    canvas { display:block; margin:0 auto; background:#1b1b1b; }
+    .hud { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); display:flex; gap:12px; z-index:10; }
+    .btn { background:#444; color:#fff; border:none; border-radius:10px; padding:12px 16px; font-size:16px; }
+    .btn:active { background:#666; }
+    .topbar { position:fixed; top:10px; left:50%; transform:translateX(-50%); display:flex; gap:18px; align-items:center; z-index:10; }
+    .pill { background:#242424; color:#fff; padding:8px 12px; border-radius:999px; font-size:14px; }
+    @media screen and (orientation:portrait) {
+      body::before {
+        content:"Por favor gira tu dispositivo a horizontal";
+        position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+        background:#000; color:#fff; padding:20px; font-size:18px; z-index:999;
+      }
+      canvas, .hud, .topbar { display:none; }
+    }
+  </style>
+
+  <!-- Manifest + Service Worker en un solo archivo usando Blob URLs -->
+  <script>
+    // Iconos base64 de ejemplo (reemplazables después)
+    const icon192 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMwAAADMAQAAAACB2rPqAAAAC0lEQVR4Xu3BAQ0AAADCoPdPbQ43YAAAAABgqg==";
+    const icon512 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAQAAADQvy1HAAAAC0lEQVR4Xu3BAQ0AAADCoPdPbQ43YAAAAABgqg==";
+
+    const manifest = {
+      name: "VelKian Game",
+      short_name: "VelKian",
+      start_url: "index.html",
+      display: "standalone",
+      orientation: "landscape",
+      background_color: "#111111",
+      theme_color: "#4fc3f7",
+      icons: [
+        { src: icon192, sizes: "192x192", type: "image/png" },
+        { src: icon512, sizes: "512x512", type: "image/png" }
+      ]
+    };
+    const manifestURL = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: "application/json" }));
+    const link = document.createElement("link"); link.rel = "manifest"; link.href = manifestURL; document.head.appendChild(link);
+
+    const swCode = `
+      self.addEventListener('install', e => {
+        e.waitUntil(caches.open('velkian-cache').then(c => c.addAll(['./','./index.html'])));
+      });
+      self.addEventListener('fetch', e => {
+        e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
+      });
+    `;
+    const swURL = URL.createObjectURL(new Blob([swCode], { type: "text/javascript" }));
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => navigator.serviceWorker.register(swURL));
+    }
+  </script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="pill" id="levelPill">Nivel 1/50</div>
+    <div class="pill" id="keysPill">Llaves: 0</div>
+    <div class="pill" id="hpPill">HP: 3</div>
+  </div>
+
+  <canvas id="game" width="960" height="540"></canvas>
+
+  <div class="hud">
+    <button id="left" class="btn">←</button>
+    <button id="right" class="btn">→</button>
+    <button id="jump" class="btn">A (Saltar)</button>
+    <button id="attack" class="btn">B (Atacar)</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const gravity = 0.6, moveSpeed = 3.2, jumpForce = 12.0;
+    const WORLD_W = canvas.width, WORLD_H = canvas.height;
+
+    const player = { x:120, y:460, w:48, h:48, vx:0, vy:0, onGround:true, facing:1, hp:3, keys:0 };
+
+    const keys = { left:false, right:false };
+    const btnLeft   = document.getElementById('left');
+    const btnRight  = document.getElementById('right');
+    const btnJump   = document.getElementById('jump');
+    const btnAttack = document.getElementById('attack');
+
+    const setKey = (k,v) => keys[k]=v;
+    btnLeft.addEventListener('touchstart', ()=>setKey('left',true), {passive:true});
+    btnLeft.addEventListener('touchend',   ()=>setKey('left',false), {passive:true});
+    btnRight.addEventListener('touchstart',()=>setKey('right',true), {passive:true});
+    btnRight.addEventListener('touchend',  ()=>setKey('right',false), {passive:true});
+    btnJump.addEventListener('touchstart', ()=>jump(), {passive:true});
+    btnAttack.addEventListener('touchstart',()=>attack(), {passive:true});
+
+    btnLeft.addEventListener('mousedown', ()=>setKey('left',true));
+    btnLeft.addEventListener('mouseup',   ()=>setKey('left',false));
+    btnRight.addEventListener('mousedown',()=>setKey('right',true));
+    btnRight.addEventListener('mouseup',  ()=>setKey('right',false));
+    btnJump.addEventListener('click', jump);
+    btnAttack.addEventListener('click', attack);
+
+    window.addEventListener('keydown', e=>{
+      if(['ArrowLeft','a','A'].includes(e.key)) { setKey('left',true);  player.facing=-1; }
+      if(['ArrowRight','d','D'].includes(e.key)){ setKey('right',true); player.facing=1; }
+      if([' ','w','W','ArrowUp'].includes(e.key)) jump();
+      if(['j','J','k','K'].includes(e.key)) attack();
+    });
+    window.addEventListener('keyup', e=>{
+      if(['ArrowLeft','a','A'].includes(e.key)) setKey('left',false);
+      if(['ArrowRight','d','D'].includes(e.key)) setKey('right',false);
+    });
+
+    function jump(){
+      if(player.onGround){
+        player.vy = -jumpForce;
+        player.onGround = false;
+      }
+    }
+    function attack(){ /* Hook de ataque futuro */ }
+
+    // Niveles
+    let currentLevel = 0;
+    const TOTAL_LEVELS = 50;
+
+    function generateLevel(i){
+      const baseY = 500;
+      const plats = [{x:0,y:baseY,w:WORLD_W,h:40,color:'#333'}];
+      const steps = 3 + (i % 4);
+      for(let k=0;k<steps;k++){
+        const w = 100 + ((i*17 + k*23) % 120);
+        const x = 120 + ((i*53 + k*101) % (WORLD_W-200));
+        const y = 420 - ((i*29 + k*37) % 240);
+        plats.push({x,y,w,h:20,color:'#555'});
+      }
+      const door = { x:Math.min(760 + ((i*19) % 160), WORLD_W-40), y:Math.max(440 - ((i*13) % 240), 100), w:40, h:60, color:'#a67c52' };
+      // opcional: llaves
+      const keys = (i % 2 === 0) ? [{x: 120 + ((i*71) % (WORLD_W-240)), y: 180 + ((i*31)%240), w:18, h:18, color:'#ffd54f'}] : [];
+      return { platforms: plats, door, keys };
+    }
+    const levels = Array.from({length:TOTAL_LEVELS}, (_,i)=>generateLevel(i));
+
+    function resetPlayer(){ player.x=60; player.y=420; player.vx=0; player.vy=0; player.onGround=true; }
+    function loadLevel(idx){
+      currentLevel=idx; resetPlayer();
+      document.getElementById('levelPill').textContent=`Nivel ${idx+1}/${TOTAL_LEVELS}`;
+      document.getElementById('keysPill').textContent=`Llaves: ${player.keys}`;
+      document.getElementById('hpPill').textContent=`HP: ${player.hp}`;
+    }
+    loadLevel(0);
+
+    function rectsOverlap(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+    function update(){
+      player.vx = (keys.left?-moveSpeed:0) + (keys.right?moveSpeed:0);
+      player.x += player.vx;
+
+      player.vy += gravity;
+      player.y += player.vy;
+
+      player.onGround = false;
+      for(const p of levels[currentLevel].platforms){
+        const px1=player.x, px2=player.x+player.w;
+        const py2=player.y+player.h;
+        const qx1=p.x, qx2=p.x+p.w, qy1=p.y;
+        const overlapX=px2>qx1 && px1<qx2;
+        const comingDown=player.vy>=0;
+        const feetAbove=py2<=qy1 && py2+player.vy>=qy1;
+        if(overlapX && comingDown && feetAbove){
+          player.y=qy1-player.h; player.vy=0; player.onGround=true;
+        }
+      }
+
+      // recoger llaves
+      const keysArr = levels[currentLevel].keys || [];
+      for(let i=keysArr.length-1;i>=0;i--){
+        if(rectsOverlap(player, keysArr[i])){
+          player.keys += 1;
+          keysArr.splice(i,1);
+          document.getElementById('keysPill').textContent=`Llaves: ${player.keys}`;
+        }
+      }
+
+      // puerta
+      const door = levels[currentLevel].door;
+      if(rectsOverlap(player,door)){
+        if(currentLevel+1 < TOTAL_LEVELS){
+          loadLevel(currentLevel+1);
+        } else {
+          alert("¡Has completado los 50 niveles! 🚀");
+          player.hp = 3; player.keys = 0; loadLevel(0);
+        }
+      }
+
+      // límites/muerte
+      if(player.x<0) player.x=0;
+      if(player.x+player.w>WORLD_W) player.x=WORLD_W-player.w;
+      if(player.y>WORLD_H){
+        player.hp -= 1;
+        document.getElementById('hpPill').textContent=`HP: ${player.hp}`;
+        resetPlayer();
+        if(player.hp<=0){
+          alert("Game Over. Reiniciando desde el Nivel 1.");
+          player.hp=3; player.keys=0; loadLevel(0);
+        }
+      }
+    }
+
+    function drawBackground(){
+      ctx.fillStyle='#121212'; ctx.fillRect(0,0,WORLD_W,WORLD_H);
+      ctx.fillStyle = '#0f1a24';
+      for(let i=0;i<12;i++){
+        ctx.fillRect(i*80, 420 + Math.sin(i)*10, 60, 140);
+      }
+    }
+
+    function drawPlatforms(){
+      for(const p of levels[currentLevel].platforms){
+        ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,p.w,p.h);
+      }
+    }
+
+    function drawDoor(){
+      const d = levels[currentLevel].door;
+      ctx.fillStyle=d.color; ctx.fillRect(d.x,d.y,d.w,d.h);
+      ctx.strokeStyle='#704c2b'; ctx.lineWidth=3; ctx.strokeRect(d.x,d.y,d.w,d.h);
+    }
+
+    function drawKeys(){
+      const keysArr = levels[currentLevel].keys || [];
+      for(const k of keysArr){
+        ctx.fillStyle=k.color; ctx.fillRect(k.x,k.y,k.w,k.h);
+        ctx.fillStyle='#d6a12a'; ctx.fillRect(k.x+4,k.y+4,k.w-8,k.h-8);
+      }
+    }
+
+    function drawPlayer(){
+      // cuerpo
+      ctx.fillStyle="#4fc3f7";
+      ctx.fillRect(player.x, player.y, player.w, player.h);
+
+      // cabeza
+      ctx.fillStyle="#fff";
+      ctx.fillRect(player.x+12, player.y-20, 24, 20);
+
+      // ojos
+      ctx.fillStyle="#000";
+      ctx.fillRect(player.x+18, player.y-14, 4, 4);
+      ctx.fillRect(player.x+26, player.y-14, 4, 4);
+
+      // brazos
+      ctx.fillStyle="#4fc3f7";
+      const armUp = Math.sin(Date.now()/180)*3;
+      ctx.fillRect(player.x-8, player.y+10-armUp, 8, 12);
+      ctx.fillRect(player.x+player.w, player.y+10+armUp, 8, 12);
+
+      // piernas animadas
+      ctx.fillStyle="#4fc3f7";
+      const legOffset=Math.sin(Date.now()/150)*4;
+      ctx.fillRect(player.x+8, player.y+player.h, 8, 12+legOffset);
+      ctx.fillRect(player.x+player.w-16, player.y+player.h, 8, 12-legOffset);
+    }
+
+    function drawUI(){
+      ctx.fillStyle='#ffffff';
+      ctx.font='16px system-ui';
+      ctx.fillText('← → moverse | Espacio/W/↑ o A saltar | B/J/K atacar', 20, 28);
+    }
+
+    function draw(){
+      drawBackground();
+      drawPlatforms();
+      drawDoor();
+      drawKeys();
+      drawPlayer();
+      drawUI();
+    }
+
+    function loop(){ update(); draw(); requestAnimationFrame(loop); }
+    loop();
+  </script>
+</body>
+</html>
